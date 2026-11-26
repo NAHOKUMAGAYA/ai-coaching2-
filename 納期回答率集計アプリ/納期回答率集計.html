@@ -89,6 +89,17 @@ button.cal{padding:4px 8px;line-height:1}
     <div id="status">ファイル未選択</div>
     <div class="fillbox">
       <div class="row" style="margin-top:0">
+        <label class="chk"><input type="checkbox" id="useConv" checked> ユーザ欄１が空白の行を converter で埋める（品番＝品目番号で照合。下のリストより優先）</label>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="loadConv" type="button" class="sec">converter を読み込む</button>
+        <input id="convFile" type="file" accept=".xls,.xlsx,.xlsm,.csv" class="hidden">
+        <span id="convInfo" class="cond" style="margin:0;flex:1 1 320px;white-space:pre-wrap">未登録</span>
+        <button id="clearConv" type="button" class="sec hidden">登録解除</button>
+      </div>
+    </div>
+    <div class="fillbox">
+      <div class="row" style="margin-top:0">
         <label class="chk"><input type="checkbox" id="useFill" checked> ユーザ欄１が空白の行を「工場区分空白埋め用」リストで埋める（品番で照合）</label>
       </div>
       <div class="row" style="margin-top:6px">
@@ -110,7 +121,7 @@ button.cal{padding:4px 8px;line-height:1}
         <button id="clearEx" type="button" class="sec hidden">登録解除</button>
       </div>
     </div>
-    <div id="blankBar" class="warnbar hidden"><span id="blankBarMsg"></span> <button id="openBlank" type="button" class="sec">空白行を確認・修正</button></div>
+    <div id="blankBar" class="warnbar hidden"><span id="blankBarMsg" style="white-space:pre-wrap;flex:1 1 420px"></span> <button id="openBlank" type="button" class="sec">空白行を確認・修正</button></div>
   </div>
 
   <dialog id="blankDlg">
@@ -264,10 +275,83 @@ function lookupFill(r) {
 }
 // 手修正画面に出す候補（品番にコードが複数ある場合）
 function fillHint(r) {
-  if (!FILL) return '';
-  const s = FILL.byPart.get(fkey(r.part));
-  return s && s.size > 1 ? `リストに ${[...s].join('/')}` : '';
+  const p = fkey(r.part), out = [];
+  const c = CONV && CONV.byPart.get(p);
+  if (c && c.size > 1) out.push(`converterに ${[...c].join('/')}`);
+  const s = FILL && FILL.byPart.get(p);
+  if (s && s.size > 1) out.push(`リストに ${[...s].join('/')}`);
+  return out.join('、');
 }
+
+// ===== converter（品目番号 → ユーザ欄） =====
+// 「ユーザ欄1」シートの品目番号とユーザ欄を読み、空白の行を品番で埋める。空白埋め用リストより優先する。
+// 同じ品目番号に複数のコードがある場合は converter では決めず、リスト・手修正に回す。ブラウザに保存して次回も使う
+const CONV_KEY = 'nouki-kaitou.converter.v1';
+const CONV_PART = ['品目番号', '品番'], CONV_USER = ['ユーザ欄', 'ユーザ欄1'];
+let CONV = null;
+
+function buildConv(entries, name, date, sheet) {
+  const byPart = new Map();
+  for (const [p, f] of entries) { if (!byPart.has(p)) byPart.set(p, new Set()); byPart.get(p).add(f); }
+  const conflictParts = [...byPart].filter(([, s]) => s.size > 1).map(([p, s]) => `${p}(${[...s].join('/')})`);
+  return { entries, byPart, conflictParts, name, date, sheet };
+}
+function readConvWorkbook(buf, name) {
+  const names = XLSX.read(buf, { type: 'array', bookSheets: true }).SheetNames;
+  // 「ユーザ欄1」シートを優先。「ユーザ欄2」シートはユーザ欄２の表なので使わない
+  const isU1 = n => headerKey(n) === 'ユーザ欄1';
+  const order = [...names.filter(isU1), ...names.filter(n => !isU1(n) && !headerKey(n).includes('ユーザ欄2'))];
+  for (const sn of order) {
+    const ws = XLSX.read(buf, { type: 'array', sheets: sn }).Sheets[sn];
+    if (!ws) continue;
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+    for (let r = 0; r < Math.min(aoa.length, 30); r++) {
+      const keys = (aoa[r] || []).map(headerKey);
+      const iP = keys.findIndex(k => CONV_PART.includes(k)), iU = keys.findIndex(k => CONV_USER.includes(k));
+      if (iP < 0 || iU < 0) continue;
+      const seen = new Set(), entries = [];
+      for (let k = r + 1; k < aoa.length; k++) {
+        const a = aoa[k] || [];
+        const p = fkey(a[iP]), f = factoryOf(a[iU]);
+        if (!p || f === '(空白)' || seen.has(p + '\t' + f)) continue;
+        seen.add(p + '\t' + f); entries.push([p, f]);
+      }
+      if (!entries.length) break;
+      return buildConv(entries, name, new Date().toLocaleString('ja-JP'), sn);
+    }
+  }
+  throw new Error('見出しに「品目番号」と「ユーザ欄」があるシートが見つかりません。');
+}
+function saveConv() {
+  try {
+    if (CONV) localStorage.setItem(CONV_KEY, JSON.stringify({ name: CONV.name, date: CONV.date, sheet: CONV.sheet, entries: CONV.entries }));
+    else localStorage.removeItem(CONV_KEY);
+  } catch (e) { /* 保存できない環境では今回のみ有効 */ }
+}
+function restoreConv() {
+  try {
+    const s = JSON.parse(localStorage.getItem(CONV_KEY) || 'null');
+    if (s && Array.isArray(s.entries)) CONV = buildConv(s.entries, s.name, s.date, s.sheet);
+  } catch (e) { CONV = null; }
+}
+function showConvInfo() {
+  const el = document.getElementById('convInfo');
+  if (!CONV) {
+    el.textContent = '未登録（「converter を読み込む」で converter.xls を選んでください。一度読み込むとこのブラウザに保存されます）';
+  } else {
+    const cp = CONV.conflictParts;
+    el.textContent = `登録済み: ${CONV.name}（「${CONV.sheet}」シート、品目番号 ${CONV.byPart.size.toLocaleString()} 種類）登録日時 ${CONV.date}` +
+      (cp.length ? `\n※ converter 内でコードが複数ある品目番号 ${cp.length} 件は converter では埋めません（下のリスト・手修正で決めます）: ${cp.slice(0, 10).join('、')}${cp.length > 10 ? ' ほか' : ''}` : '');
+  }
+  document.getElementById('clearConv').classList.toggle('hidden', !CONV);
+}
+function lookupConv(r) {
+  if (!CONV || !document.getElementById('useConv').checked) return null;
+  const s = CONV.byPart.get(fkey(r.part));
+  return s && s.size === 1 ? [[...s][0], 'converter'] : null;
+}
+// 自動で埋めた行か（converter・リスト）
+const isAutoFill = src => src === 'converter' || src.startsWith('リスト');
 
 // ===== 集計5 の除外品番リスト（指示区分変更依頼追記分 など） =====
 // ブックの各シートの「品番」列を読み、選んだシートの品番を除外する。ブラウザに保存して次回も使う
@@ -441,7 +525,7 @@ function run() {
     if (orig === '(空白)') {
       const m = OVERRIDES.get(r.excelRow);
       if (m) { fix = m; src = '手修正'; }
-      else { const f = lookupFill(r); if (f) [fix, src] = f; }
+      else { const f = lookupConv(r) || lookupFill(r); if (f) [fix, src] = f; } // 手修正 → converter → リスト
     }
     return { ...r, origFactory: orig, factory: fix || orig, fixed: !!fix, fillSrc: src, ans: answered(r.answer) };
   });
@@ -454,10 +538,12 @@ function run() {
   BLANK_ROWS = rows.filter(r => r.origFactory === '(空白)');
   const blankF = rows.filter(r => r.factory === '(空白)').length;
   const fixedN = rows.filter(r => r.fixed).length;
+  const convN = BLANK_ROWS.filter(r => r.fillSrc === 'converter').length;
   const listN = BLANK_ROWS.filter(r => r.fillSrc.startsWith('リスト')).length;
   const manualN = BLANK_ROWS.filter(r => r.fillSrc === '手修正').length;
-  // 手修正の画面に出すのは、リストで埋まらなかった行
-  DIALOG_ROWS = BLANK_ROWS.filter(r => !r.fillSrc.startsWith('リスト'));
+  const srcText = [convN ? `converter ${convN.toLocaleString()} 件` : '', listN ? `リスト ${listN.toLocaleString()} 件` : '', manualN ? `手修正 ${manualN.toLocaleString()} 件` : ''].filter(Boolean).join('、');
+  // 手修正の画面に出すのは、converter・リストで埋まらなかった行
+  DIALOG_ROWS = BLANK_ROWS.filter(r => !isAutoFill(r.fillSrc));
   const fuji = rows.filter(r => isFujinomiya(r.site));
   const fujiNoJit = fuji.filter(r => !isJIT(r.kubun));
   const noJitAll = rows.filter(r => !isJIT(r.kubun));
@@ -489,7 +575,7 @@ function run() {
   renderDiag(res.rows, before, rows.length, res.headerRow, sheetName);
   setStatus(`ファイル: ${FILE_NAME} ／ シート: ${sheetName} ／ 対象 ${rows.length.toLocaleString()} 件` +
     (cutoff ? `（納入指示日 ${cutoff} まで。全 ${before.toLocaleString()} 件中）` : '') +
-    (fixedN ? `\nユーザ欄１の空白 ${fixedN.toLocaleString()} 件を補完して集計しています（リスト ${listN.toLocaleString()} 件、手修正 ${manualN.toLocaleString()} 件）。` : ''));
+    (fixedN ? `\nユーザ欄１の空白 ${fixedN.toLocaleString()} 件を補完して集計しています（${srcText}）。` : ''));
   document.getElementById('export').disabled = false;
   document.getElementById('result').classList.remove('hidden');
 
@@ -497,14 +583,20 @@ function run() {
   const bar = document.getElementById('blankBar');
   if (BLANK_ROWS.length) {
     const total = BLANK_ROWS.length.toLocaleString();
-    const byList = listN ? `うち「工場区分空白埋め用」リストで ${listN.toLocaleString()} 件を埋めました。` : '';
+    const autoText = [convN ? `converter で ${convN.toLocaleString()} 件` : '', listN ? `「工場区分空白埋め用」リストで ${listN.toLocaleString()} 件` : ''].filter(Boolean).join('、');
+    const byAuto = autoText ? `うち${autoText}を埋めました。` : '';
+    // converter・リストが未登録（またはチェックなし）なら、先に読み込むよう案内する
+    const notUsed = [
+      !CONV ? 'converter が未登録です' : !document.getElementById('useConv').checked ? 'converter を使っていません' : '',
+      !FILL ? '「工場区分空白埋め用」リストが未登録です' : !document.getElementById('useFill').checked ? '「工場区分空白埋め用」リストを使っていません' : ''
+    ].filter(Boolean);
+    const hint = blankF && notUsed.length ? `\n※ ${notUsed.join('。')}。上の欄で読み込む（チェックを入れる）と、さらに埋まる場合があります。` : '';
     document.getElementById('blankBarMsg').textContent = blankF
-      ? `⚠ ユーザ欄１が空白の行が ${total} 件あります。${byList}残り ${blankF.toLocaleString()} 件が未設定です（工場「(空白)」として集計中）。`
-      : `✓ ユーザ欄１が空白の行 ${total} 件はすべて埋めました（リスト ${listN.toLocaleString()} 件、手修正 ${manualN.toLocaleString()} 件）。`;
+      ? `⚠ ユーザ欄１が空白の行が ${total} 件あります。${byAuto}残り ${blankF.toLocaleString()} 件が未設定です（工場「(空白)」として集計中）。` + hint
+      : `✓ ユーザ欄１が空白の行 ${total} 件はすべて埋めました（${srcText}）。`;
     bar.classList.remove('hidden');
     document.getElementById('openBlank').classList.toggle('hidden', !DIALOG_ROWS.length);
-    // リストで埋まらず、まだ確認していない空白行があれば、メッセージを表示
-    if (DIALOG_ROWS.some(r => !SEEN.has(r.excelRow))) openBlankDialog();
+    // 確認画面は自動では開かない。converter・リストで埋めたあとも残った行だけを、ボタンから確認・修正する
   } else bar.classList.add('hidden');
 }
 
@@ -972,7 +1064,7 @@ function openBlankDialog() {
   const listN = BLANK_ROWS.length - rows.length;
   document.getElementById('blankTitle').textContent =
     `⚠ ユーザ欄１が空白の行が ${rows.length.toLocaleString()} 件あります` +
-    (listN ? `（リストで埋めた ${listN.toLocaleString()} 件を除く）` : '') +
+    (listN ? `（converter・リストで埋めた ${listN.toLocaleString()} 件のほかに）` : '') +
     (unset < rows.length ? `　未設定 ${unset.toLocaleString()} 件` : '');
   document.getElementById('bulkSel').innerHTML = FIX_CHOICES().map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('');
   let h = '<tr><th>Excel行</th><th>事業所</th><th>セグメント</th><th>品番</th><th>納入指示番号</th><th>納入指示日</th><th>納入場所</th><th>取引先名</th><th>備考</th><th>工場</th></tr>';
@@ -1007,6 +1099,26 @@ document.getElementById('clearFill').addEventListener('click', () => {
 });
 document.getElementById('useFill').addEventListener('change', run);
 restoreFill(); showFillInfo();
+// converter の読込・切替
+document.getElementById('loadConv').addEventListener('click', () => document.getElementById('convFile').click());
+document.getElementById('convFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  document.getElementById('convInfo').textContent = `読込中… ${f.name}`;
+  try {
+    CONV = readConvWorkbook(await f.arrayBuffer(), f.name);
+    saveConv(); showConvInfo();
+    document.getElementById('useConv').checked = true;
+    run();
+  } catch (err) { document.getElementById('convInfo').textContent = `converter を読み込めませんでした（${f.name}）: ${err.message}`; }
+});
+document.getElementById('clearConv').addEventListener('click', () => {
+  if (!confirm('登録済みの converter を解除しますか？（元のExcelファイルは消えません）')) return;
+  CONV = null; saveConv(); showConvInfo(); run();
+});
+document.getElementById('useConv').addEventListener('change', run);
+restoreConv(); showConvInfo();
+window.loadConvBuffer = (buf, name) => { CONV = readConvWorkbook(buf, name); saveConv(); showConvInfo(); run(); }; // テスト用
 window.loadFillBuffer = (buf, name) => { FILL = readFillWorkbook(buf, name); saveFill(); showFillInfo(); run(); }; // テスト用
 // 集計5 の除外品番リストの読込・切替
 document.getElementById('loadEx').addEventListener('click', () => document.getElementById('exFile').click());
