@@ -96,7 +96,7 @@
   <section class="card">
     <h2><span class="step">1</span>ファイルを選ぶ</h2>
     <div class="note">枠にドラッグ＆ドロップ、またはクリックして選択。読み込み後、シート・見出し行・列の割り当てを確認してください（自動で推定します）。<br>
-      2回目以降は、前回このアプリが出力したファイルを「客先注残リスト」に入れてください。</div>
+      「客先注残リスト」には毎回<b>最新の注残リスト</b>を入れます。2回目以降は、前回このアプリが出力したファイルを「前回このアプリで作ったファイル」に入れてください。</div>
     <div class="grid2" id="files" style="margin-top:12px"></div>
   </section>
 
@@ -117,12 +117,14 @@
     <ul class="rules">
       <li>納入指示日が範囲内の行だけを「転記結果」シートに取り出して、そこに追記します。元の注残リストのシートは変更しません。</li>
       <li>追記する列：確認日（処理した日）／FD製番／部品納期／回答納期／回答備考。2回目以降は前回の「転記結果」を納入指示番号で引き継ぎ、前回の「回答備考」の後ろに同じ5列を追加します。</li>
-      <li>回答納期：同じ製番の部品の中で一番遅い回答納期。1件でも未回答（空欄・日付以外）があれば空欄。</li>
+      <li>2回目以降の行は最新の注残リストに合わせます。最新の注残リストに無い行（納品済み）は「転記結果」から消し、「納品済み」シートに前回の内容のまま移します。納期回答日など注残リストの列も最新の値にします（色を付けるのは納期回答日だけ）。</li>
+      <li>ただし、最新の注残リストで「納期回答日」が空欄で、前回のファイルに値が入っているとき（手で入れてまだポータルに入っていない値）は、前回の値を残します。</li>
+      <li>回答納期：同じ製番の部品の中で一番遅い回答納期。1件でも未回答（空欄・日付以外）があれば空欄。ただし発注先番号が 117・SPP・SM・STK・FZH・SMF・SFD・SFH の部品は、回答納期が空欄でも未回答に数えません。</li>
       <li>部品納期：同じ製番の部品の中で一番遅い納期。回答備考：その製番の備考を重複なしで「／」区切り。</li>
       <li>FD製番を「対象外」にする行：ユーザ欄1が「J」以外（空欄も）／納入指示区分が「JIT」（手配JITは除く）／「納期回答対象外」シートの品番、のどれかに当てはまる行。ただし品番 EK0393 は対象外にしません。</li>
       <li>製番台帳に製番が無い行は、FD製番を「未手配」（赤字・太字）にします。</li>
     </ul>
-    <div class="legend" style="margin-top:8px">2回目以降の色付け（FD製番・部品納期・回答納期・回答備考）：
+    <div class="legend" style="margin-top:8px">2回目以降の色付け（FD製番・部品納期・回答納期・回答備考と、注残リストの納期回答日。新しく増えた行は納入指示番号も赤）：
       <span><span class="chip same">変更なし</span> 塗りつぶしなし・黒文字</span>
       <span><span class="chip chg">変更あり</span> 水色・白太字</span>
       <span><span class="chip new">新規記入</span> 赤・白太字</span>
@@ -150,17 +152,22 @@ const RESULT_SHEET = '転記結果'; // 納入指示日が範囲内の行を取�
 const BLANK_SHEET = '回答納期空欄';
 const DETAIL_SHEET = '発注明細';
 const OLD_DETAIL_SHEET = '未回答明細'; // 以前の版で作っていたシート（あれば消す）
+const DELIVERED_SHEET = '納品済み'; // 前回の転記結果にあって、最新の注残リストに無い行（納品済み）
+const KEEP_COLS = ['納期回答日']; // 最新の注残リストで空欄なら、前回のファイルの値（手入力）を残す列
+const COLOR_COLS = ['納期回答日']; // 注残リストの列のうち、前回から変わったら色を付ける列（ほかの列は値だけ最新にする）
 const COLOR_CHG = 'FF00B0F0';  // 水色
 const COLOR_NEW = 'FFFF0000';  // 赤
 const BORDER_COLOR = 'FF0099CC'; // 追記した列の枠（濃い水色）
 const KEEP_PARTS = ['EK0393'];
+// 回答納期が空欄でも「未回答」に数えない発注先番号（その製番のほかの部品の一番遅い回答納期を入れる）
+const IGNORE_SUPPLIERS = ['117', 'SPP', 'SM', 'STK', 'FZH', 'SMF', 'SFD', 'SFH'];
 const MITEHAI = '未手配';      // 製番台帳に製番が無いときの FD製番（赤字・太字）
 const COLOR_MITEHAI = 'FFFF0000';  // 対象外の条件に当てはまっても対象外にしない品番
 
 const KW_SHIJI = ['納入指示番号', '納入指示NO', '指示番号', '指示NO', '納入指示'];
 const KW_SEIBAN = ['FD製番', '手配製番', '製番', '製造番号'];
 const DEFS = {
-  zanzan: { title: '客先注残リスト', desc: '転記先。2回目以降は前回出力したファイル。', required: true, keepBook: true,
+  zanzan: { title: '客先注残リスト（最新）', desc: '転記先。1回目も2回目以降も、ポータルから出した最新の注残リストを入れます。', required: true, keepBook: true,
     fields: [
       { key: 'shiji', label: '納入指示番号', kw: KW_SHIJI, req: true },
       { key: 'date', label: '納入指示日', kw: ['納入指示日', '指示日', '納入日'], req: true },
@@ -168,6 +175,9 @@ const DEFS = {
       { key: 'user1', label: 'ユーザ欄1', kw: ['ユーザ欄1', 'ユーザー欄1'], req: false, note: 'J以外（空欄も）は対象外' },
       { key: 'kubun', label: '納入指示区分', kw: ['納入指示区分'], req: false, note: 'JITは対象外（手配JITは除く）' },
     ] },
+  zenkai: { title: '前回このアプリで作ったファイル', desc: '2回目以降に入れます。「転記結果」シートの追記列を納入指示番号で引き継ぎ、最新の注残リストに無い行は「納品済み」シートへ移します。1回目は空のまま。', required: false,
+    defaultSheet: RESULT_SHEET,
+    fields: [ { key: 'shiji', label: '納入指示番号', kw: KW_SHIJI, req: true } ] },
   daicho: { title: '製番台帳', desc: '納入指示番号と手配製番の紐づけ。複数ファイルはまとめて使います（ファイルごとにシート・列を設定）。', required: true, multi: true,
     skipSheets: ['記入方法', 'リスト', '休日'],
     fields: [
@@ -179,7 +189,7 @@ const DEFS = {
       { key: 'seiban', label: '製番', kw: KW_SEIBAN, req: true },
       { key: 'kaito', label: '回答納期', kw: ['回答納期', '納期回答', '回答日'], req: true },
       { key: 'biko', label: '回答備考', kw: ['回答備考', '備考'], req: false },
-      { key: 'supplier', label: '発注先番号', kw: ['発注先番号', '発注先コード', '発注先CD'], req: false, note: '回答備考の「〃」の判定に使用' },
+      { key: 'supplier', label: '発注先番号', kw: ['発注先番号', '発注先コード', '発注先CD'], req: true, note: '回答備考の「〃」と、回答納期が空欄でよい発注先の判定に使用' },
       { key: 'buhin', label: '部品納期', kw: ['部品納期', '希望納期', '指定納期', '納期'], req: true },
     ] },
   taisho: { title: '指示区分変更依頼追記分（対象外品番）', desc: '「納期回答対象外」シートの品番を対象外にします。無い場合は省略可。', required: false,
@@ -388,7 +398,7 @@ async function loadBuffer(kind, name, buf) {
   let sheet = e.sheetNames[0];
   if (def.defaultSheet) { const hit = e.sheetNames.find(n => nk(n) === nk(def.defaultSheet)) || e.sheetNames.find(n => nk(n).includes(nk(def.defaultSheet))); if (hit) sheet = hit; }
   if (kind === 'zanzan') {
-    const hit = e.sheetNames.find(n => ![RESULT_SHEET, BLANK_SHEET, DETAIL_SHEET, OLD_DETAIL_SHEET].includes(n)); if (hit) sheet = hit;
+    const hit = e.sheetNames.find(n => ![RESULT_SHEET, BLANK_SHEET, DETAIL_SHEET, OLD_DETAIL_SHEET, DELIVERED_SHEET].includes(n)); if (hit) sheet = hit;
     // 別の注残リストを入れ直したら、納入指示日の範囲もそのリストに合わせて入れ直す
     document.getElementById('dFrom').value = ''; document.getElementById('dTo').value = '';
   }
@@ -560,6 +570,7 @@ function compute(opts) {
   }
   // ② 発注仕入状況：製番 → 部品行
   const orders = new Map();
+  const ignoreSup = new Set(IGNORE_SUPPLIERS.map(nk));
   let prevBiko = '', prevSup = null;
   h.grid.forEach((r, i) => {
     if (i <= h.hdr) return;
@@ -570,7 +581,7 @@ function compute(opts) {
     prevBiko = biko; prevSup = sup;
     const k = nk(r[h.cols.seiban]); if (!k) return;
     if (!orders.has(k)) orders.set(k, []);
-    orders.get(k).push({ row: i, buhin: toKey(r[h.cols.buhin]), kaito: toKey(r[h.cols.kaito]), biko });
+    orders.get(k).push({ row: i, buhin: toKey(r[h.cols.buhin]), kaito: toKey(r[h.cols.kaito]), biko, ignore: !!sup && ignoreSup.has(sup) });
   });
   // ④ 対象外品番
   const excluded = new Set();
@@ -586,9 +597,11 @@ function compute(opts) {
   const insertPos = opts.pos === 'end' ? origCols.length : origCols.indexOf(z.cols.shiji) + 1; // origCols の何列目の後ろに入れるか
 
   // ⑤ 前回までの転記結果（「転記結果」シート）を納入指示番号で引き継ぐ
+  //   前回のファイルが入っていればそれを使う。無ければ客先注残リストのファイルの中を探す（以前の使い方）
   const hist = findHistory(z, blocks);
+  const sameSheet = !!hist && hist.from === 'zanzan' && hist.sheet === z.sheet; // 旧形式：元シートに追記していた
   const histIndex = new Map();
-  if (hist && hist.sheet !== z.sheet) {
+  if (hist && !sameSheet) {
     const seen = new Map();
     for (let r = hist.hdr + 1; r < hist.grid.length; r++) {
       const s = nk(hist.grid[r][hist.shiji]); if (!s) continue;
@@ -598,10 +611,30 @@ function compute(opts) {
   }
   const prev = hist ? hist.blocks[hist.blocks.length - 1] : null;
   const seenMain = new Map();
+  const usedHist = new Set(); // 最新の注残リストの行と対応した、前回の行
+
+  // 注残リストの納期回答日（COLOR_COLS・KEEP_COLS）を前回と比べるため、見出しの名前で前回の列を探す。ほかの列は比べずに最新の値を使う
+  const histCols = {}, dateCol = {}, keepCol = {};
+  if (hist && !sameSheet) {
+    const hb = new Set(hist.blocks.flatMap(c => [0, 1, 2, 3, 4].map(i => c + i)));
+    const byName = new Map();
+    (hist.grid[hist.hdr] || []).forEach((v, c) => { const k = nk(v); if (k && !hb.has(c) && !byName.has(k)) byName.set(k, c); });
+    const keepSet = new Set(KEEP_COLS.map(nk)), colorSet = new Set(COLOR_COLS.map(nk));
+    for (const c of origCols) {
+      if (c === z.cols.shiji) continue;
+      const k = nk(H[c]); if (!k || !byName.has(k)) continue;
+      if (!colorSet.has(k) && !keepSet.has(k)) continue; // 比べるのは納期回答日だけ
+      histCols[c] = byName.get(k);
+      dateCol[c] = /日|納期/.test(txt(H[c]));
+      keepCol[c] = keepSet.has(k);
+    }
+  }
+  const cmpVal = (v, isDate) => { if (v === null || v === undefined || v === '') return ''; return isDate ? (toKey(v) || txt(v)) : txt(v); };
 
   const from = opts.from || '0000-00-00', to = opts.to || '9999-99-99';
   const rows = [];
-  const stats = { target: 0, linked: 0, answered: 0, blank: 0, excluded: 0, exUser: 0, exJit: 0, exItem: 0, nolink: 0, changed: 0, added: 0 };
+  const stats = { target: 0, linked: 0, answered: 0, blank: 0, excluded: 0, exUser: 0, exJit: 0, exItem: 0, nolink: 0, changed: 0, added: 0,
+    newRows: 0, delivered: 0, outRange: 0, oChanged: 0, oAdded: 0, kept: 0 };
   const keep = new Set(KEEP_PARTS.map(nk));
   for (let r = z.hdr + 1; r < z.grid.length; r++) {
     const row = z.grid[r];
@@ -614,7 +647,23 @@ function compute(opts) {
       kakunin: today, fd: '', buhin: null, kaito: null, biko: '', reason: '' };
     // 前回の転記結果の行（同じ納入指示番号が複数あるときは出てきた順で合わせる）
     const sk = nk(shiji), occ = (seenMain.get(sk) || 0) + 1; seenMain.set(sk, occ);
-    res.histRow = !hist ? undefined : hist.sheet === z.sheet ? r : histIndex.get(`${sk}#${occ}`);
+    res.histRow = !hist ? undefined : sameSheet ? r : histIndex.get(`${sk}#${occ}`);
+    if (res.histRow !== undefined) usedHist.add(res.histRow);
+    // 注残リストの列：前回と比べて変わったところに色を付ける。納期回答日が最新で空欄なら前回の値（手入力）を残す
+    res.origSt = {}; res.keptVals = {};
+    if (hist && !sameSheet) {
+      if (res.histRow === undefined) { res.isNewRow = true; stats.newRows++; }
+      else {
+        const hr = hist.grid[res.histRow] || [];
+        for (const key of Object.keys(histCols)) {
+          const c = +key, a = cmpVal(hr[histCols[c]], dateCol[c]), b = cmpVal(row[c], dateCol[c]);
+          if (a === b) continue;
+          if (!b && keepCol[c]) { const v = hr[histCols[c]]; res.origSt[c] = 'kept'; res.keptVals[c] = (dateCol[c] && toKey(v)) || v; stats.kept++; }
+          else if (!a) { res.origSt[c] = 'new'; stats.oAdded++; }
+          else { res.origSt[c] = 'chg'; stats.oChanged++; }
+        }
+      }
+    }
     // ④ 対象外：ユーザ欄1がJ以外／納入指示区分がJIT／対象外品番 のどれか（KEEP_PARTS の品番は除く）
     const part = z.cols.hinban !== undefined ? nk(row[z.cols.hinban]) : '';
     let exHit = false;
@@ -637,11 +686,14 @@ function compute(opts) {
         else {
           const bs = lines.map(l => l.buhin).filter(Boolean).sort();
           res.buhin = bs.length ? bs[bs.length - 1] : null;
-          const unanswered = lines.filter(l => !l.kaito);
+          // IGNORE_SUPPLIERS の発注先は、回答納期が空欄でも「未回答」に数えない
+          const unanswered = lines.filter(l => !l.kaito && !l.ignore);
+          const ks = lines.map(l => l.kaito).filter(Boolean).sort();
           if (unanswered.length) {
             res.reason = `未回答業者あり（${unanswered.length}件）`;
+          } else if (!ks.length) {
+            res.reason = '回答納期なし（空欄でよい発注先だけ）';
           } else {
-            const ks = lines.map(l => l.kaito).sort();
             res.kaito = ks[ks.length - 1];
           }
           res.biko = [...new Set(lines.map(l => l.biko).filter(Boolean))].join('／');
@@ -667,7 +719,20 @@ function compute(opts) {
     }
     rows.push(res);
   }
-  return { rows, stats, prev, blocks, hist, origCols, insertPos, today };
+
+  // 前回の行で、今回の「転記結果」に入らなかったもの。最新の注残リストに無い行は納品済み、ある行は日付の範囲外
+  const delivered = [];
+  if (hist && !sameSheet) {
+    const latest = new Set();
+    for (let r = z.hdr + 1; r < z.grid.length; r++) { const k = nk(z.grid[r][z.cols.shiji]); if (k) latest.add(k); }
+    for (let r = hist.hdr + 1; r < hist.grid.length; r++) {
+      if (usedHist.has(r)) continue;
+      const k = nk(hist.grid[r][hist.shiji]); if (!k) continue;
+      if (latest.has(k)) stats.outRange++; else delivered.push(r);
+    }
+    stats.delivered = delivered.length;
+  }
+  return { rows, stats, prev, blocks, hist, sameSheet, histCols, delivered, origCols, insertPos, today };
 }
 
 // 見出し行で「確認日・FD製番・部品納期・回答納期・回答備考」が並ぶ場所（0始まりの列）
@@ -676,25 +741,37 @@ function findBlocks(H) {
   for (let c = 0; c + 4 < H.length; c++) if (BLOCK.every((b, i) => nk(H[c + i]) === nk(b))) blocks.push(c);
   return blocks;
 }
-// 前回までの転記結果：「転記結果」シート。無ければ旧形式（元シートに追記したブロック）。どちらも無ければ1回目
+// 前回までの転記結果：
+//   「前回このアプリで作ったファイル」が入っていれば、その「転記結果」シート（from: 'zenkai'）
+//   無ければ客先注残リストのファイルの「転記結果」シート、または旧形式（元シートに追記したブロック）（from: 'zanzan'）
+//   どれも無ければ1回目
 function findHistory(z, mainBlocks) {
+  const p = state.zenkai;
+  if (p) {
+    const blocks = findBlocks(p.grid[p.hdr] || []);
+    if (!blocks.length) throw new Error(`「前回このアプリで作ったファイル」の「${p.sheet}」シートに、確認日・FD製番・部品納期・回答納期・回答備考の列が見つかりません。前回このアプリで作ったファイルを入れ、シートは「${RESULT_SHEET}」を選んでください`);
+    return { from: 'zenkai', sheet: p.sheet, grid: p.grid, hdr: p.hdr, shiji: p.cols.shiji, blocks };
+  }
   const g = z.grids[RESULT_SHEET];
   if (g && g.length && z.sheet !== RESULT_SHEET) {
     const fields = DEFS.zanzan.fields;
     const hdr = guessHeader(g, fields), cols = guessCols(g, hdr, fields), blocks = findBlocks(g[hdr] || []);
-    if (cols.shiji !== undefined && blocks.length) return { sheet: RESULT_SHEET, grid: g, hdr, shiji: cols.shiji, blocks };
+    if (cols.shiji !== undefined && blocks.length) return { from: 'zanzan', sheet: RESULT_SHEET, grid: g, hdr, shiji: cols.shiji, blocks };
   }
-  if (mainBlocks.length) return { sheet: z.sheet, grid: z.grid, hdr: z.hdr, shiji: z.cols.shiji, blocks: mainBlocks };
+  if (mainBlocks.length) return { from: 'zanzan', sheet: z.sheet, grid: z.grid, hdr: z.hdr, shiji: z.cols.shiji, blocks: mainBlocks };
   return null;
 }
 
 // ===================== Excel 出力 =====================
-async function loadZanzanExcelJS() {
-  const z = state.zanzan;
+async function loadZanzanExcelJS(entry) {
+  const z = entry || state.zanzan;
   let buf = z.buf;
   if (!/\.(xlsx|xlsm)$/i.test(z.name)) buf = XLSX.write(await decodeAndRead(z.name, z.buf), { bookType: 'xlsx', type: 'array', cellStyles: true });
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf);
+  // ポータルから出した注残リストには「テーマ」が入っていない。そのまま保存すると、テーマの目印だけ残って中身が無い
+  // ファイルになり、Excel で開くと「修復」のメッセージが出る。テーマが無いときは標準のテーマを入れて保存させる
+  if (!wb._themes || !Object.keys(wb._themes).length) delete wb._themes;
   return wb;
 }
 
@@ -717,7 +794,10 @@ async function buildWorkbook(res) {
   const wb = await loadZanzanExcelJS();
   const src = wb.getWorksheet(z.sheet); // 元の注残リスト（変更しない）
   if (!src) throw new Error(`シート「${z.sheet}」が見つかりません`);
-  const hist = res.hist, histWs = hist ? wb.getWorksheet(hist.sheet) : null;
+  const hist = res.hist;
+  const histWb = hist && hist.from === 'zenkai' ? await loadZanzanExcelJS(state.zenkai) : wb;
+  const histWs = hist ? histWb.getWorksheet(hist.sheet) : null;
+  if (hist && !histWs) throw new Error(`シート「${hist.sheet}」が見つかりません`);
   const nHist = hist ? hist.blocks.length : 0;
 
   // 「転記結果」シートの列の並び：元の列 … ＋ 前回までのブロック ＋ 今回のブロック ＋ 元の列の残り
@@ -731,6 +811,13 @@ async function buildWorkbook(res) {
 
   const out = wb.addWorksheet(RESULT_SHEET + '_作成中');
   const copyCell = (from, to) => { to.value = plainValue(from.value); to.style = from.style || {}; };
+  // 色付け（スタイルは他のセルと共有していることがあるので、コピーしてから変える）
+  const paint = (cell, status) => {
+    const st = JSON.parse(JSON.stringify(cell.style || {}));
+    st.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: status === 'chg' ? COLOR_CHG : COLOR_NEW } };
+    st.font = { ...(st.font || {}), bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.style = st;
+  };
 
   // 見出し（1行目）
   const hdrSrc = src.getRow(z.hdr + 1), hdrHist = histWs ? histWs.getRow(hist.hdr + 1) : null;
@@ -760,7 +847,18 @@ async function buildWorkbook(res) {
     const vals = [keyToDate(r.kakunin), r.fd || null, r.buhin ? keyToDate(r.buhin) : null, r.kaito ? keyToDate(r.kaito) : null, r.biko || null];
     layout.forEach((L, j) => {
       const cell = o.getCell(j + 1);
-      if (L.t === 'orig') copyCell(s.getCell(L.c + 1), cell);
+      if (L.t === 'orig') {
+        copyCell(s.getCell(L.c + 1), cell);
+        const os = r.origSt[L.c];
+        if (os === 'kept' && hrow) { // 最新が空欄なので前回の値（手入力）を残す
+          const hc = hrow.getCell(res.histCols[L.c] + 1), v = plainValue(hc.value);
+          // 日付は注残リスト（ポータル）と同じ「2026-12-01」の形の文字にそろえる（列幅が狭くても ##### にならない）
+          const k = /日|納期/.test(txt(z.grid[z.hdr][L.c])) ? toKey(v) : null;
+          cell.value = k || v;
+          if (!k && hc.numFmt) { const st = JSON.parse(JSON.stringify(cell.style || {})); st.numFmt = hc.numFmt; cell.style = st; }
+        } else if (os === 'chg' || os === 'new') paint(cell, os);
+        if (L.c === z.cols.shiji && r.isNewRow) paint(cell, 'new'); // 前回に無かった行
+      }
       else if (L.t === 'hist') { if (hrow) copyCell(hrow.getCell(L.c + 1), cell); }
       else {
         const i = L.i;
@@ -801,7 +899,7 @@ async function buildWorkbook(res) {
   out.name = RESULT_SHEET;
 
   // ③ 回答納期空欄シート
-  for (const name of [BLANK_SHEET, DETAIL_SHEET, OLD_DETAIL_SHEET]) { const old = wb.getWorksheet(name); if (old) wb.removeWorksheet(old.id); }
+  for (const name of [BLANK_SHEET, DETAIL_SHEET, OLD_DETAIL_SHEET, DELIVERED_SHEET]) { const old = wb.getWorksheet(name); if (old) wb.removeWorksheet(old.id); }
   const blockCols = new Set(res.blocks.flatMap(c => [0, 1, 2, 3, 4].map(i => c + i)));
   const H = z.grid[z.hdr] || [];
   const origCols = [];
@@ -811,7 +909,7 @@ async function buildWorkbook(res) {
   bs.addRow(['理由', ...origCols.map(c => txt(H[c]) || colName(c) + '列'), ...BLOCK]);
   for (const r of blankRows) {
     const src = z.grid[r.r];
-    bs.addRow([r.reason, ...origCols.map(c => cellOut(src[c], c === z.cols.date)), keyToDate(r.kakunin), r.fd || null,
+    bs.addRow([r.reason, ...origCols.map(c => cellOut(c in r.keptVals ? r.keptVals[c] : src[c], c === z.cols.date)), keyToDate(r.kakunin), r.fd || null,
       r.buhin ? keyToDate(r.buhin) : null, null, r.biko || null]);
   }
   styleTable(bs, origCols.length + 6, [origCols.indexOf(z.cols.date) + 2, origCols.length + 2, origCols.length + 4, origCols.length + 5]);
@@ -833,10 +931,26 @@ async function buildWorkbook(res) {
       r.kaito ? keyToDate(r.kaito) : null,
       ...OC.map(o => o.c >= 0 ? cellOut(hr[o.c], o.label === '発注日') : null),
       l.buhin ? keyToDate(l.buhin) : cellOut(hr[h.cols.buhin]), l.kaito ? keyToDate(l.kaito) : cellOut(hr[h.cols.kaito]),
-      l.biko || null, !l.kaito ? '未回答' : r.kaito && l.kaito === r.kaito ? '★納期回答の元' : null]);
+      l.biko || null, !l.kaito ? (l.ignore ? '空欄でよい発注先' : '未回答') : r.kaito && l.kaito === r.kaito ? '★納期回答の元' : null]);
   }
   styleTable(ds, heads.length, [6, 16, 17, 18]);
   [8, 12, 13, 24, 14, 11, 12, 10, 22, 26, 18, 8, 8, 8, 10, 11, 11, 11, 30, 14].forEach((w, i) => { ds.getColumn(i + 1).width = w; });
+
+  // 納品済みシート：前回の「転記結果」にあって最新の注残リストに無い行を、前回の内容・色のまま移す
+  if (hist && hist.from === 'zenkai') {
+    const ns = wb.addWorksheet(DELIVERED_SHEET);
+    const width = Math.max(...[hist.hdr, ...res.delivered].map(r => (hist.grid[r] || []).length), 1);
+    const put = (srcRow1, dstRow1) => {
+      const sr = histWs.getRow(srcRow1), dr = ns.getRow(dstRow1);
+      for (let c = 1; c <= width; c++) copyCell(sr.getCell(c), dr.getCell(c));
+      if (sr.height) dr.height = sr.height;
+    };
+    put(hist.hdr + 1, 1);
+    res.delivered.forEach((r, i) => put(r + 1, i + 2));
+    for (let c = 1; c <= width; c++) { const w = histWs.getColumn(c).width; if (w) ns.getColumn(c).width = w; }
+    ns.views = [{ state: 'frozen', ySplit: 1 }];
+    ns.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: width } };
+  }
 
   return await wb.xlsx.writeBuffer();
 }
@@ -898,7 +1012,14 @@ async function run(optsOverride) {
     showResult(lastResult);
     msg.className = 'msg';
     msg.textContent = `完了：${res.hist ? `${res.hist.blocks.length + 1}回目の転記（前回の「回答備考」の後ろに追記）` : '1回目の転記'}。` +
-      `納入指示日 ${keyToDisp(opts.from) || '指定なし'} 〜 ${keyToDisp(opts.to) || '指定なし'} の ${res.rows.length}行を「${RESULT_SHEET}」シートに取り出して転記しました（元のシートはそのまま）。下の結果からダウンロードしてください。`;
+      `納入指示日 ${keyToDisp(opts.from) || '指定なし'} 〜 ${keyToDisp(opts.to) || '指定なし'} の ${res.rows.length}行を「${RESULT_SHEET}」シートに取り出して転記しました（元のシートはそのまま）。` +
+      (res.hist && res.hist.from === 'zenkai' ? `最新の注残リストに無い ${res.stats.delivered}行は「${DELIVERED_SHEET}」シートに移しました。` : '') +
+      '下の結果からダウンロードしてください。';
+    if (res.hist && res.hist.from === 'zanzan') {
+      msg.className = 'msg warn';
+      msg.textContent += '\n※「前回このアプリで作ったファイル」が空なので、客先注残リストに入れたファイルの中の前回分を引き継ぎました。この場合、納品済みの行は消えず、納期回答日なども更新されません。' +
+        '最新の情報にするには、「客先注残リスト」に最新の注残リスト、「前回このアプリで作ったファイル」に前回のファイルを入れて、もう一度実行してください。';
+    }
     lastResult.range = [opts.from, opts.to];
     showResult(lastResult);
     return lastResult;
@@ -919,6 +1040,13 @@ function showResult({ res, name, range }) {
     ['対象外', s.excluded, `ユーザ欄1がJ以外 ${s.exUser}／JIT ${s.exJit}／対象外品番 ${s.exItem}（重複あり）`],
   ];
   if (res.prev !== null) items.push(['前回から変更（セル数）', s.changed], ['新規記入（セル数）', s.added]);
+  if (res.hist && res.hist.from === 'zenkai') {
+    items.push(['納品済み（最新の注残リストに無い行）', s.delivered, `「${DELIVERED_SHEET}」シートに移しました`],
+      ['新しく増えた行', s.newRows, '納入指示番号を赤にしています'],
+      [`${COLOR_COLS.join('・')}が変わったセル`, s.oChanged + s.oAdded, `変更 ${s.oChanged}（水色）／新規記入 ${s.oAdded}（赤）`],
+      ['手入力を残したセル', s.kept, `最新で空欄の${KEEP_COLS.join('・')}に前回の値を残しました`]);
+    if (s.outRange) items.push(['日付の範囲外になった前回の行', s.outRange, '注残リストには残っているので納品済みには入れていません']);
+  }
   document.getElementById('stats').innerHTML = items.map(([l, n, sub]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div>${sub ? `<div class="l">${sub}</div>` : ''}</div>`).join('');
   document.getElementById('dlName').textContent = `ファイル名：${name}`;
   const blank = res.rows.filter(r => !r.kaito && r.fd !== '対象外');
